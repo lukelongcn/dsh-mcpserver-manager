@@ -350,3 +350,95 @@ test('rendered rows keep the client package name quoted like the file does', () 
   // A `@`-leading scalar must be quoted or YAML would read it as a tag.
   assert.ok(text.includes("name: '@deepseek-ai/dsh-mcp-client'"))
 })
+
+/**
+ * Strings whose spelling YAML resolves to a non-string. Writing them bare is
+ * what made a `z.dict(String)` field fail validation and the server stay down.
+ */
+const IMPLICIT_ENV = {
+  IJ_MCP_SERVER_PORT: '64342',
+  DEBUG_MODE: 'true',
+  NIL_VALUE: 'null',
+  TILDE_VALUE: '~',
+  HEX_VALUE: '0x1F',
+  OCTAL_VALUE: '0777',
+  EXPONENT_VALUE: '1e3',
+  FLOAT_VALUE: '1.5',
+  ZERO_VALUE: '0',
+  NEGATIVE_VALUE: '-1',
+  DATE_VALUE: '2026-11-27',
+  YES_VALUE: 'yes',
+}
+
+const IMPLICIT_ROW = {
+  id: 'mcp-implicit',
+  name: '@deepseek-ai/dsh-mcp-client',
+  config: {
+    serverName: 'implicit',
+    transport: 'stdio',
+    command: 'C:/tools/run.exe',
+    args: ['64342', 'true'],
+    env: { ...IMPLICIT_ENV },
+  },
+}
+
+test('string values YAML would misread are written quoted', () => {
+  const { lines, eol } = parse(FIXTURE)
+  const text = render(insertRow(lines, eol, IMPLICIT_ROW), eol)
+
+  for (const [key, value] of Object.entries(IMPLICIT_ENV)) {
+    assert.ok(text.includes(`${key}: '${value}'`), `${key}: ${value} must be quoted`)
+  }
+  assert.ok(text.includes("- '64342'"), 'args entries stay strings too')
+  assert.ok(text.includes("- 'true'"))
+})
+
+test('quoted implicit values still parse back as strings', () => {
+  const { lines, eol } = parse(FIXTURE)
+  const text = render(insertRow(lines, eol, IMPLICIT_ROW), eol)
+
+  const document = YAML.parse(text, {
+    customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: (value) => value }],
+  })
+  const block = document.find((row) => Array.isArray(row.insert))
+  const written = block.insert.find((row) => row.id === 'mcp-implicit')
+  assert.deepEqual(written.config.env, IMPLICIT_ENV)
+  assert.deepEqual(written.config.args, ['64342', 'true'])
+  for (const value of Object.values(written.config.env)) {
+    assert.equal(typeof value, 'string')
+  }
+})
+
+test('a legacy row that stored a number is rewritten as a quoted string', () => {
+  const { lines, eol } = parse(FIXTURE)
+  const legacy = {
+    id: 'mcp-legacy',
+    name: '@deepseek-ai/dsh-mcp-client',
+    config: {
+      serverName: 'legacy',
+      transport: 'stdio',
+      command: 'C:/tools/run.exe',
+      env: { IJ_MCP_SERVER_PORT: 64342 },
+    },
+  }
+  const text = render(insertRow(lines, eol, legacy), eol)
+  assert.ok(text.includes("IJ_MCP_SERVER_PORT: '64342'"))
+})
+
+test('real numeric and boolean fields stay bare scalars', () => {
+  const { lines, eol } = parse(FIXTURE)
+  const numeric = {
+    id: 'mcp-numeric',
+    name: '@deepseek-ai/dsh-mcp-client',
+    config: {
+      serverName: 'numeric',
+      transport: 'stdio',
+      command: 'C:/tools/run.exe',
+      toolCallTimeoutMs: 60000,
+      failOnStartupError: true,
+    },
+  }
+  const text = render(insertRow(lines, eol, numeric), eol)
+  assert.ok(text.includes('toolCallTimeoutMs: 60000'), 'timeouts must stay numbers')
+  assert.ok(text.includes('failOnStartupError: true'), 'flags must stay booleans')
+})

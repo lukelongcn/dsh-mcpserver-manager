@@ -7,12 +7,16 @@
  * `/mcp` segment. The checks must name the fix, not just the symptom.
  */
 import assert from 'node:assert/strict'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import { expandPath, preflight, resolveCommand, summarize } from '../src/preflight.mjs'
 
+/** The repository root, so the "this exists" fixtures work on any machine. */
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 /** A platform-independent "this exists" path: the repository's own package.json. */
-const SELF = 'E:/dsh-plugin/dsh-mcpserver-manager/package.json'
+const SELF = join(REPO_ROOT, 'package.json')
 
 /**
  * @param {object} draft
@@ -65,7 +69,7 @@ test('resolveCommand searches PATH for a bare name', () => {
 })
 
 test('a directory is not accepted as an executable', () => {
-  const result = resolveCommand('E:/dsh-plugin/dsh-mcpserver-manager', { env: process.env })
+  const result = resolveCommand(REPO_ROOT, { env: process.env })
   assert.equal(result.found, false)
 })
 
@@ -125,7 +129,7 @@ test('a real working directory passes', () => {
     serverName: 'x',
     transport: 'stdio',
     command: SELF,
-    cwd: 'E:/dsh-plugin/dsh-mcpserver-manager',
+    cwd: REPO_ROOT,
   })
   assert.ok(!has(findings, 'cwd-missing'))
   assert.ok(!has(findings, 'cwd-not-directory'))

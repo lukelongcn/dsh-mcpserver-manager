@@ -306,15 +306,19 @@ export function renderRow(row, indent, eol) {
     if (Array.isArray(value)) {
       if (value.length === 0) continue
       out.push(`${configIndent}${key}:`)
-      for (const item of value) out.push(`${configIndent}  - ${renderValue(item)}`)
+      // `args` is a string array, so every element is rendered as a string even
+      // when a hand-edited or legacy row carried `64342` as a number.
+      for (const item of value) out.push(`${configIndent}  - ${renderStringValue(item)}`)
       continue
     }
     if (value !== null && typeof value === 'object' && !isJsExprLike(value)) {
       const entries = Object.entries(value)
       if (entries.length === 0) continue
       out.push(`${configIndent}${key}:`)
+      // The only map-valued fields here are `env` and `headers`, both
+      // `z.dict(String)`; a numeric value would fail that schema.
       for (const [innerKey, innerValue] of entries) {
-        out.push(`${leafIndent}${quoteScalar(innerKey)}: ${renderValue(innerValue)}`)
+        out.push(`${leafIndent}${quoteScalar(innerKey)}: ${renderStringValue(innerValue)}`)
       }
       continue
     }
@@ -343,7 +347,11 @@ function quoteScalar(value) {
   //     reader's tolerance for a bare apostrophe;
   //   - a `: ` or ` #` sequence, which would end the scalar early;
   //   - a trailing colon, which reads as a mapping key;
-  //   - any line break.
+  //   - any line break;
+  //   - a spelling YAML resolves to a non-string (see `looksLikeYamlNonString`),
+  //     such as `64342`, `true`, `null`, or a date. Leaving those bare would make
+  //     the Loader read a number/boolean/null where the Config schema requires a
+  //     string, and `env`/`headers` are `z.dict(String)`.
   if (
     /^[\s\-?:,[\]{}#&*!|>'"%@`]/.test(text) ||
     /\s/.test(text) ||
@@ -351,11 +359,49 @@ function quoteScalar(value) {
     /:\s/.test(text) ||
     / #/.test(text) ||
     /:$/.test(text) ||
-    /[\r\n]/.test(text)
+    /[\r\n]/.test(text) ||
+    looksLikeYamlNonString(text)
   ) {
     return `'${text.replace(/'/g, "''")}'`
   }
   return text
+}
+
+/**
+ * Whether a bare scalar with this spelling would be resolved by YAML as
+ * something other than a string.
+ *
+ * The Loader reads this file with `yaml` (eemeli/yaml, YAML 1.2 core), so
+ * `64342` is an integer and `true` is a boolean; the 1.1-only spellings
+ * (`yes`, `on`, `0777`, `1:30`) are included as a defensive superset — an extra
+ * pair of quotes never changes a value, while a missing one silently does.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+function looksLikeYamlNonString(text) {
+  if (text === '') return true
+  // null family
+  if (/^(?:~|null|Null|NULL)$/.test(text)) return true
+  // booleans, including the YAML 1.1 spellings
+  if (/^(?:true|True|TRUE|false|False|FALSE)$/.test(text)) return true
+  if (/^(?:yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF)$/.test(text)) return true
+  // decimal integers (underscore separators belong to YAML 1.1), never `1e3`
+  if (/^[-+]?(?:0|[1-9](?:_?[0-9])*)$/.test(text)) return true
+  // hex, octal with the `0o` prefix, and the 1.1 bare-octal form `0777`
+  if (/^[-+]?0(?:[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*|[oO][0-7](?:_?[0-7])*|[0-7](?:_?[0-7])*)$/.test(text)) {
+    return true
+  }
+  // floats: `1.5`, `.5`, `1.`, and exponent forms such as `1e3` / `1.0E-3`
+  if (/^[-+]?(?:[0-9](?:_?[0-9])*)?\.[0-9](?:_?[0-9])*$/.test(text)) return true
+  if (/^[-+]?[0-9](?:_?[0-9])*(?:\.[0-9](?:_?[0-9])*)?[eE][-+]?[0-9]+$/.test(text)) return true
+  // `.inf` / `.nan`
+  if (/^[-+]?\.(?:inf|Inf|INF|nan|NaN|NAN)$/.test(text)) return true
+  // date and timestamp spellings: a bare `2026-11-27` becomes a Date
+  if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ].*)?$/.test(text)) return true
+  // YAML 1.1 sexagesimal `1:30` (also read as a number)
+  if (/^[-+]?[0-9]+(?::[0-5]?[0-9])+$/.test(text)) return true
+  return false
 }
 
 /**
@@ -373,6 +419,20 @@ function renderValue(value) {
   if (isJsExprLike(value)) return `!!js ${value.__jsExpr}`
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)
   return quoteScalar(value)
+}
+
+/**
+ * Render a value whose field is a YAML string regardless of the JavaScript type
+ * it arrived with: `env` and `headers` map values, and `args` entries. A number
+ * that reaches here — for example when an older row already stored `64342` as an
+ * integer — is written as a quoted string instead of a bare scalar, so the
+ * Config schema (`z.dict(String)`, `z.array(String)`) sees the type it requires.
+ * @param {unknown} value
+ * @returns {string}
+ */
+function renderStringValue(value) {
+  if (isJsExprLike(value)) return `!!js ${value.__jsExpr}`
+  return quoteScalar(String(value))
 }
 
 /**
